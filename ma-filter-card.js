@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.17.0";
+const MAFC_VERSION = "0.17.1";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -1361,6 +1361,7 @@ class MusicAssistantFilterCard extends HTMLElement {
 
   _onHass() {
     if (!this._built) return;
+    this._checkTone();
     this._checkLists();
     const main = this._main();
     const players = this._players();
@@ -2369,6 +2370,20 @@ class MusicAssistantFilterCard extends HTMLElement {
     root.addEventListener("contextmenu", (e) => { if (h || e.target.closest("button")) e.preventDefault(); }, true);
   }
 
+  /* Helle Schrift (dunkles Theme) erkennen: Cover-Hintergrund der Seitenleiste abdunkeln
+     und Popups eine deckende Grundfarbe geben, damit Text auf hellen Covern lesbar bleibt. */
+  _checkTone() {
+    const root = this.$("root");
+    if (!root) return;
+    const dm = this._hass?.themes?.darkMode;
+    if (this._toneKey === dm && root.dataset.tone) return;
+    this._toneKey = dm;
+    const m = getComputedStyle(root).color.match(/\d+(\.\d+)?/g);
+    if (!m) return;
+    const [r, g, b] = m.map(Number);
+    root.dataset.tone = (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.5 ? "light" : "dark";
+  }
+
   _toast(msg, err = false) {
     const t = this.$("toast");
     if (!t) return;
@@ -2395,6 +2410,11 @@ ha-icon { --mdc-icon-size: 22px; display:inline-flex; }
   background: var(--mafc-sidebar-background, transparent);
   transition: width .25s ease, height .25s ease, box-shadow .25s; }
 .sb-bg { position:absolute; inset:-40px; background-size:cover; background-position:center; filter: blur(40px) saturate(1.4); opacity:.28; pointer-events:none; }
+.root { --mafc-solid: #fff; }
+.root[data-tone="light"] { --mafc-solid: #1c1c1e; }
+.root[data-tone="light"] .sb-bg { filter: blur(40px) saturate(1.3) brightness(.45); opacity:.4; }
+.root[data-tone="dark"] .sb-bg { filter: blur(40px) saturate(1.3) brightness(1.6); opacity:.3; }
+.sidebar .sb-full, .sidebar .sb-mini { text-shadow: 0 0 6px color-mix(in srgb, var(--mafc-solid) 55%, transparent); }
 .sb-full, .sb-mini { position:relative; }
 .side .sidebar { top:0; bottom:0; width: var(--sb-w); }
 .pos-left .sidebar { left:0; border-right:1px solid var(--divider-color, rgba(127,127,127,.2)); }
@@ -2434,7 +2454,7 @@ ha-icon { --mdc-icon-size: 22px; display:inline-flex; }
 .controls .ib { flex: 0 1 auto; min-width: 0; }
 .pop-bd { position:absolute; inset:0; z-index:9; }
 .pop { position:absolute; z-index:10; overflow:auto; padding:6px; border-radius:14px; display:flex; flex-direction:column; gap:2px;
-  background: var(--mafc-popup-background, var(--primary-background-color, var(--card-background-color, #fff))); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--primary-text-color);
+  background: linear-gradient(var(--mafc-popup-background, var(--primary-background-color, var(--card-background-color, #fff))), var(--mafc-popup-background, var(--primary-background-color, var(--card-background-color, #fff)))), var(--mafc-solid, #fff); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--primary-text-color);
   border:1px solid var(--divider-color, rgba(127,127,127,.25)); box-shadow: 0 10px 32px rgba(0,0,0,.35); }
 .pop[hidden], .pop-bd[hidden] { display:none; }
 .pop-it { display:flex; align-items:center; gap:12px; border:0; background:transparent; border-radius:10px; padding:6px 10px; min-height: var(--tap);
@@ -2674,7 +2694,7 @@ button { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none;
 .overlay[hidden] { display:none; }
 @keyframes fade { from { opacity:0; } }
 .sheet { width: min(420px, 100%); max-height:100%; overflow:auto; border-radius: var(--ha-dialog-border-radius, 20px); padding: 18px;
-  background: var(--mafc-popup-background, var(--primary-background-color, var(--card-background-color, #fff))); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--primary-text-color); box-shadow: 0 16px 48px rgba(0,0,0,.4);
+  background: linear-gradient(var(--mafc-popup-background, var(--primary-background-color, var(--card-background-color, #fff))), var(--mafc-popup-background, var(--primary-background-color, var(--card-background-color, #fff)))), var(--mafc-solid, #fff); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--primary-text-color); box-shadow: 0 16px 48px rgba(0,0,0,.4);
   animation: pop .18s ease; }
 @keyframes pop { from { transform: translateY(16px) scale(.98); opacity:.5; } }
 .sheet-head { display:flex; gap:14px; align-items:center; margin-bottom:14px; }
