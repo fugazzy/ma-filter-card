@@ -35,7 +35,7 @@ Lovelace-Karte für Home Assistant, die Music Assistant steuert. Sie funktionier
 | Komponente | Wofür |
 |---|---|
 | Music-Assistant-Integration (Core) | Abspielen, Bibliothek |
-| [mass_queue](https://github.com/droans/mass_queue) (HACS) | **Empfohlen.** Liefert die vollständigen Bibliotheksobjekte (Genre, Jahr) und wird für den Warteschlangen-Editor und die Titel von Playlisten/Alben gebraucht. Ab Version 1.0 wird es ohne Einstellungen erkannt, auch wenn es nachträglich oder neu installiert wird, und lokale Cover laufen über seinen Bild-Proxy |
+| [mass_queue](https://github.com/droans/mass_queue) (HACS) | **Empfohlen.** Liefert die vollständigen Bibliotheksobjekte (Genre, Jahr) und wird für den Warteschlangen-Editor und die Titel von Playlisten/Alben gebraucht. Ab Version 1.0 wird es ohne Einstellungen erkannt, auch wenn es nachträglich oder neu installiert wird, und lokale Cover laufen über seinen Bild-Proxy. Mit mass_queue 1.0 und MA 0.11 holt die Karte die Titel geöffneter Playlisten, Alben und Interpreten als vollständige MA-Objekte (nicht verfügbare Titel werden markiert), zeigt beim Interpreten zuerst seine Alben und übernimmt die Adresse des MA-Servers für die Cover automatisch |
 
 Ohne `mass_queue` laufen die Tabs über `music_assistant.get_library`. Dann stehen nur Name, Interpret, Album und Favorit zum Filtern zur Verfügung, und die Warteschlange ist nicht bearbeitbar.
 

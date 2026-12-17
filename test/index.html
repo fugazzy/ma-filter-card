@@ -93,7 +93,7 @@
       await new Promise((r) => setTimeout(r, 120));
       if (msg.type === "config_entries/get") return [{ entry_id: msg.domain === "mass_queue" ? window.MQ_ID : msg.domain + "_1", state: "loaded" }];
       // mass_queue ≥ 1.0 (abschaltbar mit ?mq=old)
-      if (msg.type === "mass_queue/get_info") { if (window.MQ_OLD || !hass.services.mass_queue) throw new Error("Unknown command."); return { entries: { music_assistant: "music_assistant_1", mass_queue: window.MQ_ID } }; }
+      if (msg.type === "mass_queue/get_info") { if (window.MQ_OLD || !hass.services.mass_queue) throw new Error("Unknown command."); return { status: true, entries: { music_assistant: "music_assistant_1", mass_queue: window.MQ_ID }, server: { connection: { url: "http://ma.test:8095" } } }; }
       if (msg.type === "mass_queue/get_access_token") { if (window.MQ_OLD) throw new Error("Unknown command."); return { status: true, token: "tok123" }; }
       if (msg.type === "call_service" && msg.domain === "mass_queue" && msg.service_data?.config_entry_id && msg.service_data.config_entry_id !== window.MQ_ID)
         throw new Error(`Command failed: Entry ${msg.service_data.config_entry_id} not found.`);
@@ -113,6 +113,14 @@
         if (c === "music/genres/library_items") return R(["Rock", "Hard Rock", "Metal", "Jazz", "Pop"].map((n, i) => ({ item_id: String(i + 1), name: n, uri: "library://genre/" + (i + 1) })).filter((g) => !dd.search || g.name.toLowerCase().includes(dd.search.toLowerCase())).slice(dd.offset || 0));
         if (c === "music/genres/genres_for_media_item") return R([{ name: "Rock" }]);
         if (c.startsWith("music/genres/")) { const t = c.endsWith("albums") ? "album" : "track"; const gi = +dd.item_id; return R(Array.from({ length: LIB[t] }, (_, i) => mk(t, i)).filter((x, i) => i % 5 === gi - 1).slice(dd.offset, dd.offset + dd.limit)); }
+        // MA 0.11 direkt über send_command (vollständige Objekte); alte mass_queue/MA: nicht vorhanden
+        if (!window.MQ_OLD && /^music\/(playlists\/playlist_tracks|albums\/album_tracks|artists\/artist_tracks)$/.test(c)) {
+          window.fullCalls = (window.fullCalls || 0) + 1;
+          const n = c.includes("album") ? 8 : 12;
+          const all = Array.from({ length: n }, (_, i) => ({ ...mk("track", i * 7 + (+dd.item_id || 0)), available: i !== 2 }));
+          return R(all.slice(dd.offset || 0, (dd.offset || 0) + (dd.limit || 500)));
+        }
+        if (!window.MQ_OLD && c === "music/artists/artist_albums") return R(Array.from({ length: 4 }, (_, i) => mk("album", i * 3 + (+dd.item_id || 0))));
         return { response: null };
       }
       if (key === "mass_queue.send_command") {

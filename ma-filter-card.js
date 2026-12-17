@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.21.0";
+const MAFC_VERSION = "0.22.0";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -601,7 +601,12 @@ class MusicAssistantFilterCard extends HTMLElement {
       for (const ent of [this._main(), ...this._players().map((p) => p.entity)].filter(Boolean)) {
         try {
           const r = await this._hass.callWS({ type: "mass_queue/get_info", entity_id: ent });
-          if (r?.entries) { e.ma = r.entries.music_assistant || null; e.mq = r.entries.mass_queue || null; break; }
+          if (r?.entries) {
+            e.ma = r.entries.music_assistant || null; e.mq = r.entries.mass_queue || null;
+            const url = r.server?.connection?.url; // mass_queue 1.0: Adresse des MA-Servers
+            if (url && !this._config.ma_url && !this._maBase) this._maBase = String(url).replace(/\/+$/, "");
+            break;
+          }
         } catch (err) { if (!this._hass.services?.mass_queue) break; }
       }
       if (!e.ma) e.ma = this._config.config_entry_id || null;
@@ -621,6 +626,7 @@ class MusicAssistantFilterCard extends HTMLElement {
       this._mqSeen = !!this._hass.services?.mass_queue;
       if (e.mq) this._loadImgToken(e.mq);
       if (this._config.ma_url) this._maBase = String(this._config.ma_url).replace(/\/+$/, "");
+      else if (this._maBase) this._refreshImages();
       else if (e.ma) this._learnMaBase(e.ma);
       return e;
     })();
@@ -735,9 +741,16 @@ class MusicAssistantFilterCard extends HTMLElement {
     return (r?.items || []).map((x) => this._normalize(x));
   }
 
-  async _fetchChildren(kind, uri) {
+  /* Titel einer Playlist/eines Albums/Künstlers. Standard: vollständige MA-Objekte per send_command
+     (mit Verfügbarkeit, Bibliotheks-URIs, Genres). lean: knappes mass_queue-Format (für Hintergrundabrufe).
+     mass_queue 1.0 liefert bei get_artist_tracks für Bibliotheks-Künstler nichts → dort immer direkt. */
+  async _fetchChildren(kind, uri, { lean = false } = {}) {
     const e = await this._resolveEntries();
     if (e.mq) {
+      if (!lean || kind === "artist") {
+        const full = await this._fetchChildrenFull(kind, uri).catch(() => null);
+        if (full) return full;
+      }
       const svc = { playlist: "get_playlist_tracks", album: "get_album_tracks", artist: "get_artist_tracks" }[kind];
       const r = await this._svc("mass_queue", svc, { config_entry_id: e.mq, uri }, null, true);
       return (r?.tracks || []).map((x) => this._normalize(x));
@@ -748,6 +761,36 @@ class MusicAssistantFilterCard extends HTMLElement {
       uri: c.media_content_id, media_type: c.media_content_type === "track" ? "track" : c.media_content_type,
       name: c.title, artists: [], album: "", image: c.thumbnail, favorite: false, genres: [], year: null,
     }));
+  }
+
+  _uriRef(uri) {
+    const m = /^([^:/]+):\/\/([a-z_]+)\/(.+)$/.exec(uri || "");
+    return m ? { item_id: m[3], provider_instance_id_or_domain: m[1] } : null;
+  }
+  async _fetchChildrenFull(kind, uri) {
+    const ref = this._uriRef(uri);
+    const cmd = { playlist: "music/playlists/playlist_tracks", album: "music/albums/album_tracks", artist: "music/artists/artist_tracks" }[kind];
+    if (!ref || !cmd) return null;
+    const out = [];
+    if (kind === "playlist") {
+      for (let off = 0; off < 5000; off += 500) {
+        const r = await this._mqCmd(cmd, { ...ref, limit: 500, offset: off });
+        if (!Array.isArray(r)) return out.length ? out.map((x) => this._normalize(x)) : null;
+        out.push(...r);
+        if (r.length < 500) break;
+      }
+    } else {
+      const r = await this._mqCmd(cmd, ref);
+      if (!Array.isArray(r)) return null;
+      out.push(...r);
+    }
+    return out.map((x) => this._normalize(x));
+  }
+  async _artistAlbums(uri) {
+    const ref = this._uriRef(uri);
+    if (!ref) return [];
+    const r = await this._mqCmd("music/artists/artist_albums", ref).catch(() => null);
+    return Array.isArray(r) ? r.map((x) => this._normalize(x)).sort((a, b) => (b.year || 0) - (a.year || 0)) : [];
   }
 
   async _resolvePlaylistUri(tab) {
@@ -1925,7 +1968,7 @@ class MusicAssistantFilterCard extends HTMLElement {
     return out;
   }
   async _plFetch(uri) {
-    const tr = await this._fetchChildren("playlist", uri);
+    const tr = await this._fetchChildren("playlist", uri, { lean: true });
     (this._plTracks = this._plTracks || new Map()).set(uri, tr);
     const a = this._plSummary(tr), c = this._plCache();
     const first = tr.find((x) => this._image(x));
@@ -2110,6 +2153,8 @@ class MusicAssistantFilterCard extends HTMLElement {
           } else {
             list = drill ? await this._fetchChildren(drill.kind, drill.uri)
               : await this._fetchChildren("playlist", await this._resolvePlaylistUri(tab));
+            // Künstler: zuerst seine Alben, dann die Titel
+            if (drill?.kind === "artist" && this._entries?.mq) list = [...await this._artistAlbums(drill.uri), ...list];
           }
           await this._markFavorites(list);
           if (!drill) this._applyGenres(list, await this._genreMap(tab, "track").catch(() => null));
@@ -2292,7 +2337,7 @@ class MusicAssistantFilterCard extends HTMLElement {
         try {
           let tr = item.media_type === "playlist" ? this._plTracks?.get(item.uri) : null;
           if (!tr) {
-            tr = await this._fetchChildren(item.media_type, item.uri).catch(() => []);
+            tr = await this._fetchChildren(item.media_type, item.uri, { lean: true }).catch(() => []);
             if (item.media_type === "playlist") (this._plTracks = this._plTracks || new Map()).set(item.uri, tr);
           }
           const t = tr.find((x) => this._image(x) && this._image(x) !== bad);
