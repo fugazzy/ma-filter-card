@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.19.1";
+const MAFC_VERSION = "0.19.2";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -664,6 +664,10 @@ class MusicAssistantFilterCard extends HTMLElement {
 
   _image(item) {
     if (item.image) return item.image;
+    if (!item._img && (item.media_type === "playlist" || item.media_type === "album") && item.uri) {
+      const k = this._coverStore()[item.uri];
+      if (k?.u) return (item.image = k.u);
+    }
     if (item._img) { item.image = this._imgUrl(item._img, item.uri); item._alt = this._altImg; }
     return item.image;
   }
@@ -1869,6 +1873,8 @@ class MusicAssistantFilterCard extends HTMLElement {
     const tr = await this._fetchChildren("playlist", uri);
     (this._plTracks = this._plTracks || new Map()).set(uri, tr);
     const a = this._plSummary(tr), c = this._plCache();
+    const first = tr.find((x) => this._image(x));
+    if (first) this._coverStoreSet(uri, this._image(first));
     const changed = JSON.stringify(c[uri]?.a) !== JSON.stringify(a);
     c[uri] = { t: Date.now(), a };
     this._plCacheSave();
@@ -2189,6 +2195,7 @@ class MusicAssistantFilterCard extends HTMLElement {
   _imgErr(img) {
     const tile = img.closest(".tile");
     const it = tile ? this._state(this._activeTab).items[+tile.dataset.i] : null;
+    if (it?.uri && this._cvs?.[it.uri]?.u === img.getAttribute("src")) { delete this._cvs[it.uri]; this._coverCache?.delete(it.uri); }
     if (it?._alt && img.getAttribute("src") !== it._alt) { // MA-Proxy versagt → einmal über HA versuchen
       img.src = it.image = it._alt; it._alt = null;
       return;
@@ -2203,9 +2210,27 @@ class MusicAssistantFilterCard extends HTMLElement {
       this._coverFallback(item, tile, bad);
     }
   }
+  /* Ersatz-Cover (Cover des ersten Titels) dauerhaft merken; "Kein Cover" einen Tag lang */
+  _coverStore() {
+    if (!this._cvs) {
+      this._cvs = {};
+      try { const j = JSON.parse(localStorage.getItem("mafc:covers") || "{}"); if (j.v === 1) this._cvs = j.c || {}; } catch (e) { /* ignore */ }
+    }
+    return this._cvs;
+  }
+  _coverStoreSet(uri, url) {
+    this._coverStore()[uri] = { u: url || "", t: Date.now() };
+    clearTimeout(this._cvsT);
+    this._cvsT = setTimeout(() => {
+      try { localStorage.setItem("mafc:covers", JSON.stringify({ v: 1, c: this._cvs })); } catch (e) { /* voll/gesperrt */ }
+    }, 800);
+  }
   async _coverFallback(item, tile, bad) {
     this._coverCache = this._coverCache || new Map();
     let p = this._coverCache.get(item.uri);
+    let known = this._coverStore()[item.uri];
+    if (known && bad && known.u === bad) known = null;
+    if (!p && known && (known.u || Date.now() - known.t < 86400000)) p = Promise.resolve(known.u || null);
     if (!p) {
       p = (async () => {
         await this._coverSlot();
@@ -2216,7 +2241,9 @@ class MusicAssistantFilterCard extends HTMLElement {
             if (item.media_type === "playlist") (this._plTracks = this._plTracks || new Map()).set(item.uri, tr);
           }
           const t = tr.find((x) => this._image(x) && this._image(x) !== bad);
-          return t ? this._image(t) : null;
+          const url = t ? this._image(t) : null;
+          if (tr.length || url) this._coverStoreSet(item.uri, url);
+          return url;
         } finally { this._coverFree(); }
       })();
       this._coverCache.set(item.uri, p);
@@ -2229,7 +2256,7 @@ class MusicAssistantFilterCard extends HTMLElement {
   }
   _coverSlot() {
     this._coverBusy = this._coverBusy || 0;
-    if (this._coverBusy < 3) { this._coverBusy++; return Promise.resolve(); }
+    if (this._coverBusy < 6) { this._coverBusy++; return Promise.resolve(); }
     return new Promise((r) => (this._coverWait = this._coverWait || []).push(r));
   }
   _coverFree() {
