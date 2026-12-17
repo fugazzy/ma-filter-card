@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.20.2";
+const MAFC_VERSION = "0.21.0";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -90,6 +90,42 @@ const DEFAULT_TABS = [
 /* --------------------------------------------------------------- helpers */
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/* SHA-256 (hex) synchron – crypto.subtle fehlt auf http-Seiten; für MA-Bild-IDs */
+const sha256 = (() => {
+  const K = [], memo = new Map();
+  for (let n = 2, c = 0; c < 64; n++) {
+    let p = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { p = false; break; }
+    if (p) K[c++] = (Math.cbrt(n) % 1) * 2 ** 32 | 0;
+  }
+  return (str) => {
+    if (memo.has(str)) return memo.get(str);
+    const b = new TextEncoder().encode(str), l = b.length;
+    const w = new Uint8Array(((l + 9 + 63) >> 6) << 6);
+    w.set(b); w[l] = 0x80;
+    const dv = new DataView(w.buffer);
+    dv.setUint32(w.length - 4, l * 8); dv.setUint32(w.length - 8, Math.floor(l / 2 ** 29));
+    const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const W = new Array(64), r = (x, n) => (x >>> n) | (x << (32 - n));
+    for (let o = 0; o < w.length; o += 64) {
+      for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4);
+      for (let i = 16; i < 64; i++) {
+        const s0 = r(W[i - 15], 7) ^ r(W[i - 15], 18) ^ (W[i - 15] >>> 3), s1 = r(W[i - 2], 17) ^ r(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+      }
+      let [a, bb, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) | 0;
+        const t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & bb) ^ (a & c) ^ (bb & c))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = bb; bb = a; a = (t1 + t2) | 0;
+      }
+      [a, bb, c, d, e, f, g, h].forEach((v, i) => { H[i] = (H[i] + v) | 0; });
+    }
+    const out = H.map((v) => (v >>> 0).toString(16).padStart(8, "0")).join("");
+    memo.set(str, out);
+    return out;
+  };
+})();
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const fmtTime = (s) => {
   if (s == null || isNaN(s) || s < 0) return "";
@@ -616,7 +652,7 @@ class MusicAssistantFilterCard extends HTMLElement {
 
   _imgUrl(img, uri) {
     if (!img) return null;
-    if (typeof img === "string") return img.replace(/([?&]size=)0\b/, "$1300");
+    if (typeof img === "string") return img.replace(/([?&]size=)(0|300)\b/, "$1256");
     const path = img.path;
     if (!path) return null;
     if (img.remotely_accessible || /^data:/.test(path)) return path;
@@ -626,8 +662,9 @@ class MusicAssistantFilterCard extends HTMLElement {
     const mq = this._imgTok && uri ? `/api/mass_queue_proxy/image/${this._imgTok.mq}/${encodeURIComponent(uri)}?token=${this._imgTok.token}` : null;
     let ma = null;
     if (this._maBase) {
-      ma = img.proxy_id ? `${this._maBase}/imageproxy/${img.proxy_id}?size=300`
-        : `${this._maBase}/imageproxy?path=${encodeURIComponent(path)}&provider=${encodeURIComponent(img.provider || "")}&size=300`;
+      // MA erlaubt nur die Größen 0/80/160/256/512/1024 und nur noch /imageproxy/<id>;
+      // fehlt proxy_id, ist die id sha256("<provider>/<path>")
+      ma = `${this._maBase}/imageproxy/${img.proxy_id || sha256(`${img.provider || ""}/${path}`)}?size=256`;
       if (location.protocol === "https:" && /^http:/.test(this._maBase)) ma = null; // würde als Mixed Content blockiert
     }
     if (ma) { this._altImg = mq; return ma; }
@@ -2232,7 +2269,7 @@ class MusicAssistantFilterCard extends HTMLElement {
   _coverStore() {
     if (!this._cvs) {
       this._cvs = {};
-      try { const j = JSON.parse(localStorage.getItem("mafc:covers") || "{}"); if (j.v === 1) this._cvs = j.c || {}; } catch (e) { /* ignore */ }
+      try { const j = JSON.parse(localStorage.getItem("mafc:covers") || "{}"); if (j.v === 2) this._cvs = j.c || {}; } catch (e) { /* ignore */ }
     }
     return this._cvs;
   }
@@ -2240,7 +2277,7 @@ class MusicAssistantFilterCard extends HTMLElement {
     this._coverStore()[uri] = { u: url || "", t: Date.now() };
     clearTimeout(this._cvsT);
     this._cvsT = setTimeout(() => {
-      try { localStorage.setItem("mafc:covers", JSON.stringify({ v: 1, c: this._cvs })); } catch (e) { /* voll/gesperrt */ }
+      try { localStorage.setItem("mafc:covers", JSON.stringify({ v: 2, c: this._cvs })); } catch (e) { /* voll/gesperrt */ }
     }, 800);
   }
   async _coverFallback(item, tile, bad) {
