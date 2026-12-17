@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.20.0";
+const MAFC_VERSION = "0.20.1";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -768,7 +768,20 @@ class MusicAssistantFilterCard extends HTMLElement {
       this._toast(`${label} ${item.name}`);
       if (this._isQueue()) setTimeout(() => this._loadQueue(true), 800);
       setTimeout(() => this._updateQueueBadge(), 1200);
-    } catch (e) { this._toast(`${this._t("error")}: ${e.message || e}`, true); }
+    } catch (e) {
+      // Titel ohne Verfügbarkeitsangabe (z. B. aus Album-/Playlist-Titellisten), den MA nicht abspielen kann:
+      // als nicht verfügbar merken und einmal mit Ersatzsuche erneut versuchen
+      if (!radio && item.media_type === "track" && !Array.isArray(item.uri) && item.available !== false
+        && /nothing to play|not available|unavailable|no playable/i.test(e?.message || "")) {
+        item.available = false;
+        this._lastPlay = null;
+        this.shadowRoot.querySelectorAll(".tile[data-i]").forEach((t) => {
+          if (this._state(this._activeTab).items[+t.dataset.i] === item) t.classList.add("na");
+        });
+        return this._play(item, enqueue, radio);
+      }
+      this._toast(`${this._t("error")}: ${e.message || e}`, true);
+    }
   }
 
   _activateItem(item) {
