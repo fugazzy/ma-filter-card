@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.19.0";
+const MAFC_VERSION = "0.19.1";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -541,7 +541,12 @@ class MusicAssistantFilterCard extends HTMLElement {
     this._imgTokP = (async () => {
       try {
         const r = await this._hass.callWS({ type: "mass_queue/get_access_token", config_entry_id: mq });
-        if (r?.token) { this._imgTok = { mq, token: r.token, t: Date.now() }; this._refreshImages(); }
+        if (r?.token) {
+          this._imgTok = { mq, token: r.token, t: Date.now() };
+          // Nur neu zeichnen, wenn der MA-Proxy nicht nutzbar ist (sonst nur Ausweg bei Fehlern)
+          const maOk = this._maBase && !(location.protocol === "https:" && /^http:/.test(this._maBase));
+          if (!maOk) this._refreshImages();
+        }
       } catch (err) { /* ältere mass_queue-Version: kein Proxy */ }
       this._imgTokP = null;
     })();
@@ -613,11 +618,19 @@ class MusicAssistantFilterCard extends HTMLElement {
     const path = img.path;
     if (!path) return null;
     if (img.remotely_accessible || /^data:/.test(path)) return path;
-    // Lokale Bilder über Home Assistant (mass_queue-Proxy): klappt auch per HTTPS und von unterwegs
-    if (this._imgTok && uri) return `/api/mass_queue_proxy/image/${this._imgTok.mq}/${encodeURIComponent(uri)}?token=${this._imgTok.token}`;
-    if (!this._maBase) return null;
-    if (img.proxy_id) return `${this._maBase}/imageproxy/${img.proxy_id}?size=300`;
-    return `${this._maBase}/imageproxy?path=${encodeURIComponent(path)}&provider=${encodeURIComponent(img.provider || "")}&size=300`;
+    // 1. Wahl: Bild-Proxy von Music Assistant (schnell, auf 300 px verkleinert).
+    // Der mass_queue-Proxy (über HA) ist langsam (volle Größe) und liefert wiederholte Abrufe
+    // teils leer; er dient nur als Ausweg, wenn MA nicht erreichbar ist (z. B. HTTPS-Seite, MA per HTTP).
+    const mq = this._imgTok && uri ? `/api/mass_queue_proxy/image/${this._imgTok.mq}/${encodeURIComponent(uri)}?token=${this._imgTok.token}` : null;
+    let ma = null;
+    if (this._maBase) {
+      ma = img.proxy_id ? `${this._maBase}/imageproxy/${img.proxy_id}?size=300`
+        : `${this._maBase}/imageproxy?path=${encodeURIComponent(path)}&provider=${encodeURIComponent(img.provider || "")}&size=300`;
+      if (location.protocol === "https:" && /^http:/.test(this._maBase)) ma = null; // würde als Mixed Content blockiert
+    }
+    if (ma) { this._altImg = mq; return ma; }
+    this._altImg = null;
+    return mq;
   }
 
   _normalize(raw) {
@@ -651,7 +664,7 @@ class MusicAssistantFilterCard extends HTMLElement {
 
   _image(item) {
     if (item.image) return item.image;
-    if (item._img) item.image = this._imgUrl(item._img, item.uri);
+    if (item._img) { item.image = this._imgUrl(item._img, item.uri); item._alt = this._altImg; }
     return item.image;
   }
 
@@ -2175,6 +2188,11 @@ class MusicAssistantFilterCard extends HTMLElement {
   /* Cover lädt nicht: Bild entfernen und bei Alben/Playlisten das Cover eines Titels versuchen */
   _imgErr(img) {
     const tile = img.closest(".tile");
+    const it = tile ? this._state(this._activeTab).items[+tile.dataset.i] : null;
+    if (it?._alt && img.getAttribute("src") !== it._alt) { // MA-Proxy versagt → einmal über HA versuchen
+      img.src = it.image = it._alt; it._alt = null;
+      return;
+    }
     img.remove();
     if (!tile || tile.dataset.fbDone) return;
     tile.dataset.fbDone = "1";
