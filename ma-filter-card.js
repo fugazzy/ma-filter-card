@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.19.2";
+const MAFC_VERSION = "0.20.0";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -28,6 +28,7 @@ const STRINGS = {
     move_up: "Nach oben", move_down: "Nach unten", move_next: "Als nächstes", remove: "Entfernen",
     refresh: "Aktualisieren", error: "Fehler", no_player: "Kein Music-Assistant-Player gefunden",
     no_entry: "Music-Assistant-Instanz nicht gefunden. Bitte config_entry_id in der Karte setzen.",
+    unavailable: "Bei keinem Anbieter verfügbar", substitute: "Ersatz",
     grouped_with: "gruppiert mit", not_groupable: "Dieser Player kann nicht gruppiert werden",
     filter_error: "Filterfehler",
     mt_playlist: "Playlisten", mt_album: "Alben", mt_track: "Titel",
@@ -55,6 +56,7 @@ const STRINGS = {
     move_up: "Move up", move_down: "Move down", move_next: "Play next", remove: "Remove",
     refresh: "Refresh", error: "Error", no_player: "No Music Assistant player found",
     no_entry: "Music Assistant instance not found. Please set config_entry_id on the card.",
+    unavailable: "Not available from any provider", substitute: "Substitute",
     grouped_with: "grouped with", not_groupable: "This player cannot be grouped",
     filter_error: "Filter error",
     mt_playlist: "Playlists", mt_album: "Albums", mt_track: "Tracks",
@@ -659,6 +661,7 @@ class MusicAssistantFilterCard extends HTMLElement {
       providers: (raw.provider_mappings || []).map((p) => p.provider_domain),
       mapUris: (raw.provider_mappings || []).flatMap((p) => [`${p.provider_domain}://${raw.media_type}/${p.item_id}`, `${p.provider_instance}://${raw.media_type}/${p.item_id}`]),
       duration: raw.duration,
+      available: raw.available !== false,
     };
   }
 
@@ -727,9 +730,31 @@ class MusicAssistantFilterCard extends HTMLElement {
     return !!s && (s.state === "playing" || s.state === "paused") && !!(s.attributes.media_title || s.attributes.media_content_id);
   }
 
+  /* Nicht verfügbarer Titel (z. B. hochgeladene iCloud-Datei): gleichen Titel desselben
+     Interpreten suchen, der abspielbar ist; Name darf gekürzt sein ("So Far From T"). */
+  async _substitute(item) {
+    if (item.media_type !== "track") return null;
+    const norm = (x) => fold(String(x || "")).replace(/^.*? - /, "").replace(/[^a-z0-9 ]/g, "").trim();
+    const want = norm(item.name), arts = (item.artists || []).map(fold);
+    if (want.length < 3) return null;
+    for (const q of [want, (item.artists || [])[0]].filter(Boolean)) {
+      const res = await this._fetchLibrary("track", { offset: 0, limit: 50, search: q }).catch(() => []);
+      const hit = res.find((x) => x.available && x.uri !== item.uri && norm(x.name).startsWith(want)
+        && (!arts.length || (x.artists || []).some((a) => arts.includes(fold(a)))));
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   async _play(item, enqueue = "replace", radio = false) {
     const main = this._main();
     if (!main) return;
+    if (item.available === false && !Array.isArray(item.uri)) {
+      const sub = await this._substitute(item);
+      if (!sub) { this._toast(`${item.name}: ${this._t("unavailable")}`, true); return; }
+      this._toast(`${this._t("substitute")}: ${sub.name}`);
+      item = sub;
+    }
     // Doppelte Auslösung (Ghost-Klick, Doppeltipp) innerhalb kurzer Zeit ignorieren
     const key = item.uri + "|" + enqueue + "|" + radio, now = Date.now();
     if (this._lastPlay && this._lastPlay.key === key && now - this._lastPlay.t < 1500) return;
@@ -775,7 +800,7 @@ class MusicAssistantFilterCard extends HTMLElement {
     try {
       if (!drill && tab.type !== "playlist") {
         // Alben-/Titelansicht: alle angezeigten Einträge abspielen
-        const items = (st.items || []).filter((x) => x.uri && x.media_type !== "radio").slice(0, 500);
+        const items = (st.items || []).filter((x) => x.uri && x.media_type !== "radio" && x.available !== false).slice(0, 500);
         if (!items.length) return;
         return this._play({ uri: items.map((x) => x.uri), media_type: this._mediaType(tab, st), name: `${this._tabName(tab)} (${items.length})` }, enqueue);
       }
@@ -2269,7 +2294,7 @@ class MusicAssistantFilterCard extends HTMLElement {
     const sub = it.media_type === "album" || it.media_type === "track" ? (it.artists || []).join(", ")
       : it.media_type === "playlist" ? (it.owner && it.owner !== "me" ? it.owner : "")
       : it.media_type === "artist" ? "" : "";
-    const cls = it.media_type === "artist" ? " round" : it.media_type === "radio" ? " radio" : "";
+    const cls = (it.media_type === "artist" ? " round" : it.media_type === "radio" ? " radio" : "") + (it.available === false ? " na" : "");
     const fb = !img && (it.media_type === "album" || it.media_type === "playlist") && it.uri ? " data-fb" : "";
     return `<div class="tile${cls}" data-i="${idx}"${fb} title="${esc(it.name)}${sub ? " – " + esc(sub) : ""}">
       <div class="art">${img ? `<img loading="lazy" decoding="async" src="${esc(img)}" alt="" draggable="false" onerror="this.getRootNode().host?._imgErr?.(this)">` : ""}${icon(TYPE_ICON[it.media_type] || "mdi:music", "ph-ic")}
@@ -2803,6 +2828,9 @@ button { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none;
 .tile { cursor:pointer; min-width:0; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; -webkit-tap-highlight-color: transparent;
   border-radius: 10px; padding: 4px; transition: transform .12s, background .15s; }
 .tile:hover { background: rgba(127,127,127,.08); }
+.tile.na .art img, .tile.na .art .ph-ic, .tile.na .t1, .tile.na .t2 { opacity:.45; }
+.tile.na .art::after { content:""; position:absolute; right:6px; top:6px; width:22px; height:22px; border-radius:50%;
+  background: rgba(0,0,0,.6) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M19.8 22.6 17.15 20H6.5q-2.3 0-3.9-1.6T1 14.5q0-1.92 1.19-3.42 1.19-1.51 3.06-1.93.08-.2.15-.39.1-.19.15-.41L1.4 4.2l1.4-1.4 18.4 18.4M6.5 18h8.65L7.1 9.95q-.05.28-.07.53-.03.27-.03.52h-.5q-1.45 0-2.47 1.03Q3 13.05 3 14.5q0 1.45 1.03 2.5 1.02 1 2.47 1m15.1.75-1.45-1.4q.43-.35.64-.81T21 15.5q0-1.05-.73-1.77-.72-.73-1.77-.73H17v-2q0-2.07-1.46-3.54Q14.08 6 12 6q-.67 0-1.3.16-.63.17-1.2.52L8.05 5.23q.88-.6 1.86-.92Q10.9 4 12 4q2.93 0 4.96 2.04Q19 8.07 19 11q1.73.2 2.86 1.5 1.14 1.28 1.14 3 0 1-.37 1.81-.38.84-1.03 1.44Z'/%3E%3C/svg%3E") center/14px no-repeat; }
 .tile:active { transform: scale(.97); }
 .art { position:relative; aspect-ratio:1; border-radius: calc(var(--ha-card-border-radius, 12px) * .7); overflow:hidden; background: rgba(127,127,127,.14);
   display:flex; align-items:center; justify-content:center; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
