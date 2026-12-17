@@ -35,7 +35,7 @@ Lovelace-Karte für Home Assistant, die Music Assistant steuert. Sie funktionier
 | Komponente | Wofür |
 |---|---|
 | Music-Assistant-Integration (Core) | Abspielen, Bibliothek |
-| [mass_queue](https://github.com/droans/mass_queue) (HACS) | **Empfohlen.** Liefert die vollständigen Bibliotheksobjekte (Genre, Jahr) und wird für den Warteschlangen-Editor und die Titel von Playlisten/Alben gebraucht |
+| [mass_queue](https://github.com/droans/mass_queue) (HACS) | **Empfohlen.** Liefert die vollständigen Bibliotheksobjekte (Genre, Jahr) und wird für den Warteschlangen-Editor und die Titel von Playlisten/Alben gebraucht. Ab Version 1.0 wird es ohne Einstellungen erkannt, auch wenn es nachträglich oder neu installiert wird, und lokale Cover laufen über seinen Bild-Proxy |
 
 Ohne `mass_queue` laufen die Tabs über `music_assistant.get_library`. Dann stehen nur Name, Interpret, Album und Favorit zum Filtern zur Verfügung, und die Warteschlange ist nicht bearbeitbar.
 
@@ -108,7 +108,7 @@ Ab Version 0.2.0 lässt sich die Karte komplett über *Karte bearbeiten* einrich
   - **NICHT** verneint eine einzelne Bedingung oder eine ganze Gruppe.
   - **×** entfernt die Bedingung oder Gruppe.
   - Darunter steht der erzeugte **Ausdruck**. Er lässt sich auch direkt bearbeiten, und der Baukasten übernimmt die Änderung. Ist ein Ausdruck fehlerhaft, zeigt der Editor die Fehlermeldung an.
-- **Automatisch:** Beim Einrichten trägt der Editor die Music-Assistant- und mass_queue-Einträge sowie eine eigene Karten-ID selbst ein. Dazu muss ein Admin die Karte einrichten. Danach funktioniert sie auch für Benutzer ohne Admin-Rechte. Die übrigen technischen Werte (`ma_url`, `max_scan`) gibt es nur noch per YAML für Sonderfälle.
+- **Automatisch:** Die Karte ermittelt die Music-Assistant- und mass_queue-Einträge zur Laufzeit über die Player (`mass_queue/get_info`), auch für Benutzer ohne Admin-Rechte. Wird mass_queue neu installiert, nachträglich hinzugefügt oder entfernt, stellt sie sich ohne Neuladen um. Der Editor trägt nur eine eigene Karten-ID ein. Die übrigen technischen Werte (`ma_url`, `max_scan`) gibt es nur noch per YAML für Sonderfälle.
 
 Der Editor speichert Filter als Ausdruck (`filter: 'genre:*rock* and not artist:"Pink Floyd"'`). Vorhandene YAML-Filter liest er ebenfalls ein.
 
@@ -139,8 +139,8 @@ Der Editor speichert Filter als Ausdruck (`filter: 'genre:*rock* and not artist:
 | `page_size` | `100` | Einträge pro Nachlade-Schritt |
 | `max_scan` | `3000` | Höchstzahl an Einträgen, die für einen Filter durchsucht werden |
 | `queue_limit` / `queue_before` | `200` / `5` | Warteschlange: Titel nach bzw. vor dem aktuellen |
-| `config_entry_id` | automatisch | Music-Assistant-Instanz. Trägt der Editor selbst ein. |
-| `mass_queue_entry_id` | automatisch | mass_queue-Instanz. Trägt der Editor selbst ein. |
+| `config_entry_id` | automatisch | Music-Assistant-Instanz. Nur nötig, wenn die Erkennung versagt. |
+| `mass_queue_entry_id` | automatisch | mass_queue-Instanz. Nur für mass_queue vor 1.0; ab 1.0 hat die erkannte ID Vorrang. |
 | `use_mass_queue` | `true` | `false` erzwingt `get_library` |
 | `ma_url` | automatisch | Basis-URL des MA-Servers für Cover über `/imageproxy`, z. B. `http://192.168.10.2:8095` |
 | `id` | automatisch | Schlüssel für die Speicherung im Browser (Tab, Sidebar, Player). Vergibt der Editor selbst. |
@@ -275,7 +275,7 @@ filter:
 ## Hinweise
 
 - **Menüs** und die Player-Auswahl haben einen deckenden Hintergrund (`--primary-background-color` des Themes), auch bei halbtransparenten Kartenthemes. Die Theme-Variable `--mafc-popup-background` überschreibt ihn.
-- **Nicht-Admin-Benutzer** (z. B. Wandtablets) dürfen die Integrationsliste nicht lesen. Das ist kein Problem, wenn ein Admin die Karte im Editor eingerichtet hat: Der Editor trägt die Einträge dabei ein. Fehlen sie trotzdem, ermittelt die Karte den Music-Assistant-Eintrag über die Geräte der MA-Player. Für mass_queue gibt es diesen Weg nicht; dann fehlen Favoriten, Genres und „Zuletzt gespielt“, bis ein Admin die Karte einmal im Editor öffnet und speichert.
+- **Nicht-Admin-Benutzer** (z. B. Wandtablets) dürfen die Integrationsliste nicht lesen. Mit mass_queue ab 1.0 ist das egal, die Einträge kommen über `mass_queue/get_info`. Bei älteren Versionen ermittelt die Karte den Music-Assistant-Eintrag über die Geräte der MA-Player; für mass_queue braucht sie dann `mass_queue_entry_id` in der Konfiguration.
 - **Cover**: Einige Bilder (z. B. Playlist-Collagen, lokale Dateien) liefert Music Assistant nur über seinen eigenen `/imageproxy` aus. Läuft HA über **HTTPS** und MA über **HTTP**, blockiert der Browser diese Bilder (Mixed Content). Dann erscheint ein Platzhalter-Symbol, oder du setzt `ma_url` auf eine HTTPS-Adresse.
 - **Gruppieren** nutzt `media_player.join` und `media_player.unjoin`. Ob das klappt, hängt vom Player-Typ ab (AirPlay, Chromecast und Sendspin gruppieren in MA problemlos; ein MA-Gruppenplayer als Hauptplayer kann keine weiteren Mitglieder aufnehmen).
 

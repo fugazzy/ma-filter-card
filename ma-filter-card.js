@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.17.1";
+const MAFC_VERSION = "0.18.0";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -507,15 +507,62 @@ class MusicAssistantFilterCard extends HTMLElement {
     const msg = { type: "call_service", domain, service, service_data: data };
     if (target) msg.target = target;
     if (response) msg.return_response = true;
-    const r = await this._hass.callWS(msg);
+    let r;
+    try { r = await this._hass.callWS(msg); }
+    catch (err) {
+      // mass_queue neu installiert → Eintrag-ID veraltet: neu ermitteln und einmal wiederholen
+      if (domain === "mass_queue" && data.config_entry_id && /not found|not loaded|config entry/i.test(err?.message || "")) {
+        this._entries = null; this._entriesPromise = null;
+        const e = await this._resolveEntries();
+        if (!e.mq || e.mq === data.config_entry_id) throw err;
+        msg.service_data = { ...data, config_entry_id: e.mq };
+        r = await this._hass.callWS(msg);
+      } else throw err;
+    }
     return response ? r?.response : r;
+  }
+
+  /* send_command antwortet ab mass_queue 1.0 mit { result }, davor mit { response } */
+  _mqOut(r) { return r?.result !== undefined ? r.result : r?.response; }
+
+  /* Nachträglich installiertes oder entferntes mass_queue erkennen */
+  _checkMq() {
+    const has = !!this._hass?.services?.mass_queue;
+    if (this._entries && has !== this._mqSeen) {
+      this._mqSeen = has;
+      this._entries = null; this._entriesPromise = null; this._imgTok = null;
+      if (this._built) this._tabState.forEach((st, i) => { if (st) this._resetTab(i); });
+    }
+  }
+
+  /* Token für den Bild-Proxy von mass_queue (wechselt bei jedem HA-Neustart) */
+  async _loadImgToken(mq) {
+    if (this._imgTokP) return this._imgTokP;
+    this._imgTokP = (async () => {
+      try {
+        const r = await this._hass.callWS({ type: "mass_queue/get_access_token", config_entry_id: mq });
+        if (r?.token) { this._imgTok = { mq, token: r.token, t: Date.now() }; this._refreshImages(); }
+      } catch (err) { /* ältere mass_queue-Version: kein Proxy */ }
+      this._imgTokP = null;
+    })();
+    return this._imgTokP;
   }
 
   async _resolveEntries() {
     if (this._entries) return this._entries;
     if (this._entriesPromise) return this._entriesPromise;
     this._entriesPromise = (async () => {
-      const e = { ma: this._config.config_entry_id || null, mq: this._config.mass_queue_entry_id || null };
+      const e = { ma: null, mq: null };
+      // 1. Neu in mass_queue ≥ 1.0: liefert zu einem Player beide Einträge, auch für Nicht-Admins.
+      //    Hat Vorrang vor IDs aus der Konfiguration, die nach einer Neuinstallation veraltet sind.
+      for (const ent of [this._main(), ...this._players().map((p) => p.entity)].filter(Boolean)) {
+        try {
+          const r = await this._hass.callWS({ type: "mass_queue/get_info", entity_id: ent });
+          if (r?.entries) { e.ma = r.entries.music_assistant || null; e.mq = r.entries.mass_queue || null; break; }
+        } catch (err) { if (!this._hass.services?.mass_queue) break; }
+      }
+      if (!e.ma) e.ma = this._config.config_entry_id || null;
+      if (!e.mq && this._hass.services?.mass_queue) e.mq = this._config.mass_queue_entry_id || null;
       const find = async (domain) => {
         try {
           const r = await this._hass.callWS({ type: "config_entries/get", domain });
@@ -524,9 +571,12 @@ class MusicAssistantFilterCard extends HTMLElement {
       };
       if (!e.ma) e.ma = await find("music_assistant");
       if (!e.ma) e.ma = this._entryFromDevices(); // Nicht-Admins dürfen config_entries/get nicht
-      if (!e.mq && this._config.use_mass_queue !== false) e.mq = await find("mass_queue");
+      if (!e.mq && this._config.use_mass_queue !== false && this._hass.services?.mass_queue) e.mq = await find("mass_queue");
       if (this._config.use_mass_queue === false) e.mq = null;
       this._entries = e;
+      this._entriesPromise = null;
+      this._mqSeen = !!this._hass.services?.mass_queue;
+      if (e.mq) this._loadImgToken(e.mq);
       if (this._config.ma_url) this._maBase = String(this._config.ma_url).replace(/\/+$/, "");
       else if (e.ma) this._learnMaBase(e.ma);
       return e;
@@ -557,12 +607,14 @@ class MusicAssistantFilterCard extends HTMLElement {
     }
   }
 
-  _imgUrl(img) {
+  _imgUrl(img, uri) {
     if (!img) return null;
     if (typeof img === "string") return img.replace(/([?&]size=)0\b/, "$1300");
     const path = img.path;
     if (!path) return null;
     if (img.remotely_accessible || /^data:/.test(path)) return path;
+    // Lokale Bilder über Home Assistant (mass_queue-Proxy): klappt auch per HTTPS und von unterwegs
+    if (this._imgTok && uri) return `/api/mass_queue_proxy/image/${this._imgTok.mq}/${encodeURIComponent(uri)}?token=${this._imgTok.token}`;
     if (!this._maBase) return null;
     if (img.proxy_id) return `${this._maBase}/imageproxy/${img.proxy_id}?size=300`;
     return `${this._maBase}/imageproxy?path=${encodeURIComponent(path)}&provider=${encodeURIComponent(img.provider || "")}&size=300`;
@@ -599,7 +651,7 @@ class MusicAssistantFilterCard extends HTMLElement {
 
   _image(item) {
     if (item.image) return item.image;
-    if (item._img) item.image = this._imgUrl(item._img);
+    if (item._img) item.image = this._imgUrl(item._img, item.uri);
     return item.image;
   }
 
@@ -612,7 +664,8 @@ class MusicAssistantFilterCard extends HTMLElement {
       if (search) data.search = search;
       if (album_type) data.album_type = [].concat(album_type);
       const r = await this._svc("mass_queue", "send_command", { config_entry_id: e.mq, command: `music/${PLURAL[media_type]}/library_items`, data }, null, true);
-      const items = Array.isArray(r?.response) ? r.response : (r?.response?.items || []);
+      const out = this._mqOut(r);
+      const items = Array.isArray(out) ? out : (out?.items || []);
       return items.map((x) => this._normalize(x));
     }
     if (!e.ma) throw new Error(this._t("no_entry"));
@@ -751,7 +804,7 @@ class MusicAssistantFilterCard extends HTMLElement {
     const e = await this._resolveEntries();
     if (!e.mq) throw new Error(this._t("queue_needs_mq"));
     const r = await this._svc("mass_queue", "send_command", { config_entry_id: e.mq, command, data }, null, true);
-    return r?.response;
+    return this._mqOut(r);
   }
 
   async _libRef(uri) {
@@ -1362,6 +1415,7 @@ class MusicAssistantFilterCard extends HTMLElement {
   _onHass() {
     if (!this._built) return;
     this._checkTone();
+    this._checkMq();
     this._checkLists();
     const main = this._main();
     const players = this._players();
@@ -2129,6 +2183,7 @@ class MusicAssistantFilterCard extends HTMLElement {
   }
 
   _refreshImages() {
+    for (const st of this._tabState) for (const it of st?.items || []) if (it._img) it.image = null;
     if (!this._isQueue() && this.$("grid")) {
       const st = this._state(this._activeTab);
       this.$("grid").innerHTML = "";
@@ -2802,22 +2857,15 @@ class MaFilterCardEditor extends HTMLElement {
 
   set hass(h) { const first = !this._hass; this._hass = h; if (first && this._config) { this._render(); this._autoFill(); } }
 
-  /* Technische Werte selbst eintragen, damit niemand sie kennen muss: Integrations-Einträge
-   * (Nicht-Admins dürfen sie nicht abfragen) und eine eigene Karten-ID für die Speicherung im Browser. */
+  /* Eigene Karten-ID für die Speicherung im Browser eintragen. Integrations-Einträge werden nicht
+   * mehr gespeichert: die Karte ermittelt sie zur Laufzeit (mass_queue/get_info), damit eine
+   * Neuinstallation von mass_queue nichts kaputt macht. */
   async _autoFill() {
     if (this._autoDone || !this._hass || !this._config) return;
     this._autoDone = true;
     const c = this._config;
     let changed = false;
     if (!c.id) { c.id = "mafc-" + Math.random().toString(36).slice(2, 8); changed = true; }
-    if (this._hass.user?.is_admin !== false) {
-      const find = async (domain) => {
-        try { return (await this._hass.callWS({ type: "config_entries/get", domain }) || []).find((x) => x.state === "loaded")?.entry_id || null; }
-        catch (e) { return null; }
-      };
-      if (!c.config_entry_id) { const id = await find("music_assistant"); if (id) { c.config_entry_id = id; changed = true; } }
-      if (!c.mass_queue_entry_id && c.use_mass_queue !== false) { const id = await find("mass_queue"); if (id) { c.mass_queue_entry_id = id; changed = true; } }
-    }
     if (changed && this._config === c) this._emit();
   }
 

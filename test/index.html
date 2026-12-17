@@ -81,13 +81,22 @@
     "media_player.tv": { entity_id: "media_player.tv", state: "off", attributes: { friendly_name: "TV" } },
   };
   window.calls = [];
+  const qp = new URLSearchParams(location.search);
+  window.MQ_OLD = qp.get("mq") === "old";
+  window.MQ_ID = "mq_new";
   const card = document.createElement("ma-filter-card");
   const hass = {
     states, language: "de", locale: { language: "de" },
+    services: { mass_queue: { send_command: {} }, music_assistant: { play_media: {} } },
     async callWS(msg) {
       window.calls.push(msg);
       await new Promise((r) => setTimeout(r, 120));
-      if (msg.type === "config_entries/get") return [{ entry_id: msg.domain + "_1", state: "loaded" }];
+      if (msg.type === "config_entries/get") return [{ entry_id: msg.domain === "mass_queue" ? window.MQ_ID : msg.domain + "_1", state: "loaded" }];
+      // mass_queue ≥ 1.0 (abschaltbar mit ?mq=old)
+      if (msg.type === "mass_queue/get_info") { if (window.MQ_OLD || !hass.services.mass_queue) throw new Error("Unknown command."); return { entries: { music_assistant: "music_assistant_1", mass_queue: window.MQ_ID } }; }
+      if (msg.type === "mass_queue/get_access_token") { if (window.MQ_OLD) throw new Error("Unknown command."); return { status: true, token: "tok123" }; }
+      if (msg.type === "call_service" && msg.domain === "mass_queue" && msg.service_data?.config_entry_id && msg.service_data.config_entry_id !== window.MQ_ID)
+        throw new Error(`Command failed: Entry ${msg.service_data.config_entry_id} not found.`);
       if (msg.type !== "call_service") throw new Error("unsupported " + msg.type);
       const { domain, service, service_data: d, target } = msg;
       const key = domain + "." + service;
@@ -95,7 +104,7 @@
       if (key === "music_assistant.get_queue") return { response: { [target.entity_id]: { items: queue.length, current_index: 2 } } };
       if (key === "mass_queue.send_command" && !d.command.endsWith("/library_items") || d?.command === "music/genres/library_items") {
         const c = d.command, dd = d.data || {};
-        const R = (x) => ({ response: { response: x } });
+        const R = (x) => ({ response: window.MQ_OLD ? { response: x } : { result: x } });
         window.favs = window.favs || new Set(["library://track/0", "library://track/4"]);
         if (c === "music/favorites/add_item") { favs.add(dd.item); return {}; }
         if (c === "music/favorites/remove_item") { favs.delete(`library://${dd.media_type}/${dd.library_item_id}`); return {}; }
@@ -114,7 +123,8 @@
         if (d.data.favorite) all = all.filter((x) => x.favorite);
         if (d.data.search) all = all.filter((x) => [x.name, ...(x.artists || []).map((a) => a.name || a)].join(" ").toLowerCase().includes(d.data.search.toLowerCase()));
         if ((d.data.order_by || "").startsWith("timestamp_added_desc")) all.reverse();
-        return { response: { response: all.slice(d.data.offset, d.data.offset + d.data.limit) } };
+        const page = all.slice(d.data.offset, d.data.offset + d.data.limit);
+        return { response: window.MQ_OLD ? { response: page } : { result: page } };
       }
       if (key === "music_assistant.get_library") {
         if (!d.search) return { response: { items: [] } };
@@ -148,6 +158,7 @@
   function push() { hass.states = { ...states }; card.hass = { ...hass, states: { ...states } }; }
   const params = new URLSearchParams(location.search);
   card.setConfig({
+    ...(qp.get("stale") ? { config_entry_id: "music_assistant_1", mass_queue_entry_id: "stale_old" } : {}),
     entity: "media_player.esszimmer",
     sidebar: params.get("pos") ? { position: params.get("pos") } : undefined,
     tabs: [
