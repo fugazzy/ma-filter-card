@@ -182,7 +182,7 @@ Er lässt sich wie jede andere Bedingung kombinieren, z. B. `artist@todo.kolsche
 
 - Für Komponisten, die oft nur im Albumtitel stehen, bietet sich `artist@todo.klassik_komponisten or album@todo.klassik_komponisten` an.
 - Bei Alben und Titeln sucht die Karte jeden Begriff einzeln in der Bibliothek (auch bei einem „oder“ aus lauter Listen-Bedingungen) (`list_limit` Treffer pro Begriff, Standard 50), statt die ganze Bibliothek zu durchsuchen.
-- **Playlisten** haben keinen Interpreten. Ein Interpreten-Filter passt bei einer Playlist, wenn mindestens die Hälfte ihrer Titel passt (Tab-Option `artist_share`, Standard `0.5`). Dazu lädt die Karte die Titel aller Playlisten einmal und merkt sie sich.
+- **Playlisten** haben keinen Interpreten. Ein Interpreten-Filter passt bei einer Playlist, wenn mindestens die Hälfte ihrer Titel passt (Tab-Option `artist_share`, Standard `0.5`). Dazu lädt die Karte beim ersten Mal die Titel aller Playlisten und zeigt Treffer schon während des Ladens. Die Interpreten je Playlist merkt sie sich dauerhaft im Browser, sodass der Tab danach sofort erscheint. Im Hintergrund frischt sie Einträge auf, die älter als `cache_minutes` sind (Tab-Option, Standard `360`).
 
 Ein Skript, das eine To-do-Liste per KI aus den Interpreten der Mediathek füllt (HA 2025.8+ mit AI-Task und mass_queue):
 

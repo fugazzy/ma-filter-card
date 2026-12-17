@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.18.0";
+const MAFC_VERSION = "0.19.0";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -1827,17 +1827,69 @@ class MusicAssistantFilterCard extends HTMLElement {
     });
   }
   /* Playlisten mit ihren Titeln anreichern (für Interpreten-Filter), Titel werden zwischengespeichert */
-  async _withTracks(lists, tab, gen, st) {
-    this._plTracks = this._plTracks || new Map();
-    for (let k = 0; k < lists.length; k += 6) {
-      await Promise.all(lists.slice(k, k + 6).map(async (p) => {
-        let tr = this._plTracks.get(p.uri);
-        if (!tr) { tr = await this._fetchChildren("playlist", p.uri).catch(() => []); this._plTracks.set(p.uri, tr); }
-        p._tracks = tr; p._share = tab.artist_share ?? 0.5;
+  /* Interpreten je Playlist (Name → Anzahl Titel) dauerhaft im Browser merken: Tabs, die Playlisten
+     nach Interpret filtern, stehen beim nächsten Öffnen sofort da und werden im Hintergrund aktualisiert. */
+  _plCache() {
+    if (!this._plc) {
+      this._plc = {};
+      try { const j = JSON.parse(localStorage.getItem("mafc:plartists") || "{}"); if (j.v === 1) this._plc = j.lists || {}; } catch (e) { /* ignore */ }
+    }
+    return this._plc;
+  }
+  _plCacheSave() {
+    clearTimeout(this._plcT);
+    this._plcT = setTimeout(() => {
+      try { localStorage.setItem("mafc:plartists", JSON.stringify({ v: 1, lists: this._plc })); } catch (e) { /* voll/gesperrt */ }
+    }, 500);
+  }
+  _plSummary(tracks) {
+    const a = {};
+    for (const t of tracks) { const k = (t.artists || []).join(", "); a[k] = (a[k] || 0) + 1; }
+    return a;
+  }
+  _plExpand(a) {
+    const out = [];
+    for (const [k, n] of Object.entries(a)) for (let j = 0; j < n; j++) out.push({ media_type: "track", artists: k ? [k] : [] });
+    return out;
+  }
+  async _plFetch(uri) {
+    const tr = await this._fetchChildren("playlist", uri);
+    (this._plTracks = this._plTracks || new Map()).set(uri, tr);
+    const a = this._plSummary(tr), c = this._plCache();
+    const changed = JSON.stringify(c[uri]?.a) !== JSON.stringify(a);
+    c[uri] = { t: Date.now(), a };
+    this._plCacheSave();
+    return changed;
+  }
+
+  async _withTracks(lists, tab, gen, st, onBatch) {
+    const c = this._plCache(), share = tab.artist_share ?? 0.5, B = 10;
+    this._plFresh = this._plFresh || new Set();
+    for (let k = 0; k < lists.length; k += B) {
+      const batch = lists.slice(k, k + B);
+      await Promise.all(batch.map(async (p) => {
+        if (!c[p.uri]) { try { await this._plFetch(p.uri); this._plFresh.add(p.uri); } catch (e) { /* leer lassen */ } }
+        p._tracks = c[p.uri] ? this._plExpand(c[p.uri].a) : [];
+        p._share = share;
       }));
       if (gen !== st.gen) return false;
-      st.scanned = Math.min(lists.length, k + 6);
+      st.scanned = Math.min(lists.length, k + B);
+      onBatch?.(batch);
       this._updateStatus(st.items.length);
+    }
+    // Zwischengespeicherte Playlisten im Hintergrund auffrischen; bei Änderungen Tab neu aufbauen
+    const stale = lists.filter((p) => !this._plFresh.has(p.uri) && Date.now() - (c[p.uri]?.t || 0) > (tab.cache_minutes ?? 360) * 60000);
+    if (stale.length && !this._plBg) {
+      this._plBg = (async () => {
+        let changed = false;
+        for (let k = 0; k < stale.length; k += 3) {
+          const r = await Promise.all(stale.slice(k, k + 3).map((p) => this._plFetch(p.uri).then((ch) => { this._plFresh.add(p.uri); return ch; }).catch(() => false)));
+          changed = changed || r.some(Boolean);
+        }
+        this._plBg = null;
+        const i = this._config.tabs.indexOf(tab);
+        if (changed && i >= 0 && st.gen === gen && i === this._activeTab) this._resetTab(i);
+      })();
     }
     return true;
   }
@@ -2022,8 +2074,9 @@ class MusicAssistantFilterCard extends HTMLElement {
         }
         if (gen !== st.gen) return;
         const lists = all.filter((p) => !q || fold(p.name).includes(q));
-        if (!(await this._withTracks(lists, tab, gen, st))) return;
-        finish(lists.filter((p) => evalFilter(tab._ast, p)));
+        // Treffer erscheinen schon während der Prüfung, stapelweise in Listenreihenfolge
+        if (!(await this._withTracks(lists, tab, gen, st, (b) => this._pushItems(i, b.filter((p) => evalFilter(tab._ast, p)))))) return;
+        finish([]);
         return;
       }
       const lc = topListCond(tab._ast);
