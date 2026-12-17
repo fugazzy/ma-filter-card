@@ -1,6 +1,6 @@
 /* Music Assistant Filtercard – Lovelace-Karte für Home Assistant + Music Assistant. Doku: README.md */
 
-const MAFC_VERSION = "0.20.1";
+const MAFC_VERSION = "0.20.2";
 
 /* ------------------------------------------------------------------ i18n */
 
@@ -28,7 +28,7 @@ const STRINGS = {
     move_up: "Nach oben", move_down: "Nach unten", move_next: "Als nächstes", remove: "Entfernen",
     refresh: "Aktualisieren", error: "Fehler", no_player: "Kein Music-Assistant-Player gefunden",
     no_entry: "Music-Assistant-Instanz nicht gefunden. Bitte config_entry_id in der Karte setzen.",
-    unavailable: "Bei keinem Anbieter verfügbar", substitute: "Ersatz",
+    unavailable: "Bei keinem Anbieter verfügbar",
     grouped_with: "gruppiert mit", not_groupable: "Dieser Player kann nicht gruppiert werden",
     filter_error: "Filterfehler",
     mt_playlist: "Playlisten", mt_album: "Alben", mt_track: "Titel",
@@ -56,7 +56,7 @@ const STRINGS = {
     move_up: "Move up", move_down: "Move down", move_next: "Play next", remove: "Remove",
     refresh: "Refresh", error: "Error", no_player: "No Music Assistant player found",
     no_entry: "Music Assistant instance not found. Please set config_entry_id on the card.",
-    unavailable: "Not available from any provider", substitute: "Substitute",
+    unavailable: "Not available from any provider",
     grouped_with: "grouped with", not_groupable: "This player cannot be grouped",
     filter_error: "Filter error",
     mt_playlist: "Playlists", mt_album: "Albums", mt_track: "Tracks",
@@ -730,31 +730,11 @@ class MusicAssistantFilterCard extends HTMLElement {
     return !!s && (s.state === "playing" || s.state === "paused") && !!(s.attributes.media_title || s.attributes.media_content_id);
   }
 
-  /* Nicht verfügbarer Titel (z. B. hochgeladene iCloud-Datei): gleichen Titel desselben
-     Interpreten suchen, der abspielbar ist; Name darf gekürzt sein ("So Far From T"). */
-  async _substitute(item) {
-    if (item.media_type !== "track") return null;
-    const norm = (x) => fold(String(x || "")).replace(/^.*? - /, "").replace(/[^a-z0-9 ]/g, "").trim();
-    const want = norm(item.name), arts = (item.artists || []).map(fold);
-    if (want.length < 3) return null;
-    for (const q of [want, (item.artists || [])[0]].filter(Boolean)) {
-      const res = await this._fetchLibrary("track", { offset: 0, limit: 50, search: q }).catch(() => []);
-      const hit = res.find((x) => x.available && x.uri !== item.uri && norm(x.name).startsWith(want)
-        && (!arts.length || (x.artists || []).some((a) => arts.includes(fold(a)))));
-      if (hit) return hit;
-    }
-    return null;
-  }
-
   async _play(item, enqueue = "replace", radio = false) {
     const main = this._main();
     if (!main) return;
-    if (item.available === false && !Array.isArray(item.uri)) {
-      const sub = await this._substitute(item);
-      if (!sub) { this._toast(`${item.name}: ${this._t("unavailable")}`, true); return; }
-      this._toast(`${this._t("substitute")}: ${sub.name}`);
-      item = sub;
-    }
+    // Nicht verfügbarer Titel (z. B. hochgeladene iCloud-Datei): nur Hinweis, nichts abspielen
+    if (item.available === false && !Array.isArray(item.uri)) { this._toast(`${item.name}: ${this._t("unavailable")}`, true); return; }
     // Doppelte Auslösung (Ghost-Klick, Doppeltipp) innerhalb kurzer Zeit ignorieren
     const key = item.uri + "|" + enqueue + "|" + radio, now = Date.now();
     if (this._lastPlay && this._lastPlay.key === key && now - this._lastPlay.t < 1500) return;
@@ -770,15 +750,15 @@ class MusicAssistantFilterCard extends HTMLElement {
       setTimeout(() => this._updateQueueBadge(), 1200);
     } catch (e) {
       // Titel ohne Verfügbarkeitsangabe (z. B. aus Album-/Playlist-Titellisten), den MA nicht abspielen kann:
-      // als nicht verfügbar merken und einmal mit Ersatzsuche erneut versuchen
-      if (!radio && item.media_type === "track" && !Array.isArray(item.uri) && item.available !== false
+      // als nicht verfügbar kennzeichnen und verständlich melden
+      if (!radio && item.media_type === "track" && !Array.isArray(item.uri)
         && /nothing to play|not available|unavailable|no playable/i.test(e?.message || "")) {
         item.available = false;
-        this._lastPlay = null;
         this.shadowRoot.querySelectorAll(".tile[data-i]").forEach((t) => {
           if (this._state(this._activeTab).items[+t.dataset.i] === item) t.classList.add("na");
         });
-        return this._play(item, enqueue, radio);
+        this._toast(`${item.name}: ${this._t("unavailable")}`, true);
+        return;
       }
       this._toast(`${this._t("error")}: ${e.message || e}`, true);
     }
